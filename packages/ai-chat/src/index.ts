@@ -312,6 +312,21 @@ export class AIChatAgent<
    */
   chatRecovery = false;
 
+  /**
+   * When true, recovered chat turns are allowed to auto-continue via
+   * `_chatRecoveryContinue`. Set to false to persist partial output but
+   * never replay the recovered turn automatically.
+   */
+  chatRecoveryAutoContinue = true;
+
+  /**
+   * Optional age guard for recovered chat fibers (milliseconds).
+   * If set, recovered chat fibers older than this threshold are treated as
+   * stale: continuation is suppressed and orphaned streaming rows for the
+   * request are pruned.
+   */
+  chatRecoveryMaxAgeMs: number | null = null;
+
   /** First queued overlap message index for merge strategy, keyed by epoch. */
   private _mergeQueuedUserStartIndexByEpoch = new Map<number, number>();
 
@@ -2258,6 +2273,23 @@ export class AIChatAgent<
    */
   static readonly CHAT_FIBER_NAME = "__cf_internal_chat_turn";
 
+  private _pruneStreamingRowsForRequest(requestId: string) {
+    if (!requestId) return;
+    this.sql`
+      DELETE FROM cf_ai_chat_stream_chunks
+      WHERE stream_id IN (
+        SELECT id FROM cf_ai_chat_stream_metadata
+        WHERE request_id = ${requestId}
+          AND status = 'streaming'
+      )
+    `;
+    this.sql`
+      DELETE FROM cf_ai_chat_stream_metadata
+      WHERE request_id = ${requestId}
+        AND status = 'streaming'
+    `;
+  }
+
   /**
    * Intercept internal chat fibers before they reach the user's
    * `onFiberRecovered` hook. Maps to `onChatRecovery`.
@@ -2275,14 +2307,16 @@ export class AIChatAgent<
     const requestId = ctx.name.slice(chatPrefix.length);
 
     let streamId = "";
+    let streamCreatedAt: number | null = null;
     if (requestId) {
-      const rows = this.sql<{ id: string }>`
-        SELECT id FROM cf_ai_chat_stream_metadata
+      const rows = this.sql<{ id: string; created_at: number }>`
+        SELECT id, created_at FROM cf_ai_chat_stream_metadata
         WHERE request_id = ${requestId}
         ORDER BY created_at DESC LIMIT 1
       `;
       if (rows.length > 0) {
         streamId = rows[0].id;
+        streamCreatedAt = rows[0].created_at;
       }
     }
     if (!streamId && this._resumableStream.hasActiveStream()) {
@@ -2304,6 +2338,20 @@ export class AIChatAgent<
       lastClientTools: this._lastClientTools
     });
 
+    const recoveredCreatedAt =
+      streamCreatedAt ??
+      (typeof ctx.createdAt === "number" ? (ctx.createdAt as number) : null);
+    const staleRecovery =
+      typeof this.chatRecoveryMaxAgeMs === "number" &&
+      this.chatRecoveryMaxAgeMs > 0 &&
+      typeof recoveredCreatedAt === "number" &&
+      Date.now() - recoveredCreatedAt > this.chatRecoveryMaxAgeMs;
+
+    if (staleRecovery) {
+      this.resetTurnState();
+      this._pruneStreamingRowsForRequest(requestId);
+    }
+
     // Only persist and complete if the stream is still active. The ACK
     // handler (client reconnect → replayChunks) may have already persisted
     // the orphaned stream and completed it before fiber recovery runs.
@@ -2322,7 +2370,11 @@ export class AIChatAgent<
       this._resumableStream.complete(streamId);
     }
 
-    if (options.continue !== false) {
+    const allowContinuation =
+      options.continue !== false &&
+      this.chatRecoveryAutoContinue &&
+      !staleRecovery;
+    if (allowContinuation) {
       const targetId = this._findLastAssistantMessage()?.id;
       await this.schedule(
         0,

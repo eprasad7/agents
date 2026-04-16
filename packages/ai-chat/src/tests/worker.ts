@@ -1215,6 +1215,14 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.recoveryOverride = options;
   }
 
+  setChatRecoveryAutoContinue(value: boolean): void {
+    this.chatRecoveryAutoContinue = value;
+  }
+
+  setChatRecoveryMaxAgeMs(value: number | null): void {
+    this.chatRecoveryMaxAgeMs = value;
+  }
+
   getPersistedMessages(): ChatMessage[] {
     return (
       this.sql`select * from cf_ai_chat_agent_messages order by created_at` ||
@@ -1308,12 +1316,14 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
 
   async insertInterruptedFiber(
     name: string,
-    snapshot?: unknown
+    snapshot?: unknown,
+    ageMs = 0
   ): Promise<void> {
     const id = `fiber-${Date.now()}`;
+    const createdAt = Date.now() - ageMs;
     this.sql`
       INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
-      VALUES (${id}, ${name}, ${snapshot ? JSON.stringify(snapshot) : null}, ${Date.now()})
+      VALUES (${id}, ${name}, ${snapshot ? JSON.stringify(snapshot) : null}, ${createdAt})
     `;
   }
 

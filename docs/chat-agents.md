@@ -312,6 +312,36 @@ export class ChatAgent extends AIChatAgent {
 
 For lower-level control, call `this.mcp.waitForConnections()` directly inside your `onChatMessage` instead.
 
+### `chatRecoveryAutoContinue`
+
+Controls whether a recovered chat turn should auto-schedule
+`_chatRecoveryContinue` after persisting partial output.
+
+| Value   | Behavior                                                                         |
+| ------- | -------------------------------------------------------------------------------- |
+| `true`  | Default behavior — continuation may be scheduled unless `onChatRecovery` blocks it |
+| `false` | Never auto-continue recovered turns                                               |
+
+```typescript
+export class ChatAgent extends AIChatAgent {
+  override chatRecovery = true;
+  chatRecoveryAutoContinue = false;
+}
+```
+
+### `chatRecoveryMaxAgeMs`
+
+Optional age guard for recovered chat fibers. If a recovered fiber is older than
+this threshold, it is treated as stale: continuation is suppressed and orphaned
+streaming rows for that request are pruned.
+
+```typescript
+export class ChatAgent extends AIChatAgent {
+  override chatRecovery = true;
+  chatRecoveryMaxAgeMs = 120_000; // 2 minutes
+}
+```
+
 ### `persistMessages` and `saveMessages`
 
 For advanced cases (schedule callbacks, webhook handlers, background tasks),

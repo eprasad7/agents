@@ -420,6 +420,21 @@ export class Think<
    */
   chatRecovery = true;
 
+  /**
+   * When true, recovered chat turns are allowed to auto-continue via
+   * `_chatRecoveryContinue`. Set to false to persist partial output but
+   * never replay the recovered turn automatically.
+   */
+  chatRecoveryAutoContinue = true;
+
+  /**
+   * Optional age guard for recovered chat fibers (milliseconds).
+   * If set, recovered chat fibers older than this threshold are treated as
+   * stale: continuation is suppressed and orphaned streaming rows for the
+   * request are pruned.
+   */
+  chatRecoveryMaxAgeMs: number | null = null;
+
   static readonly CHAT_FIBER_NAME = "__cf_internal_chat_turn";
 
   /** The conversation session — messages, context, compaction, search. */
@@ -2160,6 +2175,23 @@ export class Think<
 
   // ── Chat recovery via fibers ───────────────────────────────────
 
+  private _pruneStreamingRowsForRequest(requestId: string) {
+    if (!requestId) return;
+    this.sql`
+      DELETE FROM cf_ai_chat_stream_chunks
+      WHERE stream_id IN (
+        SELECT id FROM cf_ai_chat_stream_metadata
+        WHERE request_id = ${requestId}
+          AND status = 'streaming'
+      )
+    `;
+    this.sql`
+      DELETE FROM cf_ai_chat_stream_metadata
+      WHERE request_id = ${requestId}
+        AND status = 'streaming'
+    `;
+  }
+
   protected override async _handleInternalFiberRecovery(
     ctx: FiberRecoveryContext
   ): Promise<boolean> {
@@ -2171,14 +2203,16 @@ export class Think<
     const requestId = ctx.name.slice(chatPrefix.length);
 
     let streamId = "";
+    let streamCreatedAt: number | null = null;
     if (requestId) {
-      const rows = this.sql<{ id: string }>`
-        SELECT id FROM cf_ai_chat_stream_metadata
+      const rows = this.sql<{ id: string; created_at: number }>`
+        SELECT id, created_at FROM cf_ai_chat_stream_metadata
         WHERE request_id = ${requestId}
         ORDER BY created_at DESC LIMIT 1
       `;
       if (rows.length > 0) {
         streamId = rows[0].id;
+        streamCreatedAt = rows[0].created_at;
       }
     }
     if (!streamId && this._resumableStream.hasActiveStream()) {
@@ -2200,6 +2234,20 @@ export class Think<
       lastClientTools: this._lastClientTools
     });
 
+    const recoveredCreatedAt =
+      streamCreatedAt ??
+      (typeof ctx.createdAt === "number" ? (ctx.createdAt as number) : null);
+    const staleRecovery =
+      typeof this.chatRecoveryMaxAgeMs === "number" &&
+      this.chatRecoveryMaxAgeMs > 0 &&
+      typeof recoveredCreatedAt === "number" &&
+      Date.now() - recoveredCreatedAt > this.chatRecoveryMaxAgeMs;
+
+    if (staleRecovery) {
+      this.resetTurnState();
+      this._pruneStreamingRowsForRequest(requestId);
+    }
+
     const streamStillActive =
       streamId &&
       this._resumableStream.hasActiveStream() &&
@@ -2213,7 +2261,11 @@ export class Think<
       this._resumableStream.complete(streamId);
     }
 
-    if (options.continue !== false) {
+    const allowContinuation =
+      options.continue !== false &&
+      this.chatRecoveryAutoContinue &&
+      !staleRecovery;
+    if (allowContinuation) {
       const lastLeaf = this.session.getLatestLeaf();
       const targetId = lastLeaf?.role === "assistant" ? lastLeaf.id : undefined;
       await this.schedule(
