@@ -29,13 +29,19 @@ interface ChatTestStub {
     persist?: boolean;
     continue?: boolean;
   }): Promise<void>;
+  setChatRecoveryAutoContinue(value: boolean): Promise<void>;
+  setChatRecoveryMaxAgeMs(value: number | null): Promise<void>;
   insertInterruptedStream(
     streamId: string,
     requestId: string,
     chunks: Array<{ body: string; index: number }>,
     ageMs?: number
   ): Promise<void>;
-  insertInterruptedFiber(name: string, snapshot?: unknown): Promise<void>;
+  insertInterruptedFiber(
+    name: string,
+    snapshot?: unknown,
+    ageMs?: number
+  ): Promise<void>;
   triggerFiberRecovery(): Promise<void>;
 }
 
@@ -546,6 +552,61 @@ describe("chatRecovery", () => {
       expect(lastCtx.recoveryData).toEqual(stashedData);
       expect(lastCtx.partialText).toBe("Partial with stash");
       expect(lastCtx.streamId).toBe("stream-stash");
+    });
+
+    it("suppresses stale auto-continuation when chatRecoveryMaxAgeMs is configured", async () => {
+      const room = crypto.randomUUID();
+      const stub = (await getAgentByName(
+        env.ChatRecoveryTestAgent,
+        room
+      )) as unknown as ChatTestStub;
+
+      await stub.setChatRecoveryAutoContinue(true);
+      await stub.setChatRecoveryMaxAgeMs(1000);
+
+      await stub.persistMessages([
+        {
+          id: "user-stale-1",
+          role: "user",
+          parts: [{ type: "text", text: "hello stale" }]
+        }
+      ] as ChatMessage[]);
+
+      await stub.insertInterruptedStream(
+        "stream-stale",
+        "req-stale",
+        [
+          {
+            body: JSON.stringify({
+              type: "start",
+              messageId: "assistant-stale"
+            }),
+            index: 0
+          },
+          { body: JSON.stringify({ type: "text-start" }), index: 1 },
+          {
+            body: JSON.stringify({
+              type: "text-delta",
+              delta: "stale partial"
+            }),
+            index: 2
+          }
+        ],
+        3000
+      );
+      await stub.insertInterruptedFiber(
+        "__cf_internal_chat_turn:req-stale",
+        null,
+        3000
+      );
+
+      await stub.triggerFiberRecovery();
+      await stub.waitForIdleForTest();
+
+      // Stale recovery should be pruned and must not auto-continue.
+      expect(await stub.getOnChatMessageCallCount()).toBe(0);
+      const messages = await stub.getPersistedMessages();
+      expect(messages.filter((m) => m.role === "assistant")).toHaveLength(0);
     });
   });
 

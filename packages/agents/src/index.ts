@@ -3146,7 +3146,8 @@ export class Agent<
         id: string;
         name: string;
         snapshot: string | null;
-      }>`SELECT id, name, snapshot FROM cf_agents_runs`;
+        created_at: number;
+      }>`SELECT id, name, snapshot, created_at FROM cf_agents_runs`;
 
       for (const row of rows) {
         if (this._runFiberActiveFibers.has(row.id)) continue;
@@ -3165,7 +3166,8 @@ export class Agent<
         const ctx: FiberRecoveryContext = {
           id: row.id,
           name: row.name,
-          snapshot
+          snapshot,
+          createdAt: row.created_at
         };
 
         try {

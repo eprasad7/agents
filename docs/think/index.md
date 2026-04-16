@@ -142,6 +142,8 @@ Both Think and [`AIChatAgent`](../chat-agents.md) extend `Agent` and speak the s
 | `messageConcurrency`    | `"queue"`                        | How overlapping submits behave — see [Client Tools](./client-tools.md)          |
 | `waitForMcpConnections` | `false`                          | Wait for MCP servers before inference                                           |
 | `chatRecovery`          | `true`                           | Wrap turns in `runFiber` for durable execution                                  |
+| `chatRecoveryAutoContinue` | `true`                        | Auto-continue recovered turns after persisting partial output                   |
+| `chatRecoveryMaxAgeMs`  | `null`                           | Optional stale-fiber age guard for recovery                                     |
 
 ## Dynamic Configuration
 
